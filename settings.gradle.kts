@@ -1,7 +1,8 @@
 pluginManagement {
     repositories {
-        // 腾讯 Maven 镜像：CI 里被证实可达（Gradle 发行包也从该域名下载），且包含 Central 上的插件标记
-        maven { setUrl("https://mirrors.cloud.tencent.com/nexus/repository/maven-public") }
+        // 腾讯 Maven 镜像：本机 JVM 与其 TLS 握手被环境掐断（curl 可达、java 不行），
+        // 自用仓库改为阿里云优先；如需恢复把下面这行放回首位即可
+        // maven { setUrl("https://mirrors.cloud.tencent.com/nexus/repository/maven-public") }
         maven { setUrl("https://maven.aliyun.com/repository/central") }
         maven { setUrl("https://maven.aliyun.com/repository/jcenter") }
         maven { setUrl("https://maven.aliyun.com/repository/google") }
@@ -21,7 +22,7 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        maven { setUrl("https://mirrors.cloud.tencent.com/nexus/repository/maven-public") }
+        // maven { setUrl("https://mirrors.cloud.tencent.com/nexus/repository/maven-public") }  // 本机 JVM TLS 握手失败，见上
         maven { setUrl("https://maven.aliyun.com/repository/central") }
         maven { setUrl("https://maven.aliyun.com/repository/jcenter") }
         maven { setUrl("https://maven.aliyun.com/repository/google") }
