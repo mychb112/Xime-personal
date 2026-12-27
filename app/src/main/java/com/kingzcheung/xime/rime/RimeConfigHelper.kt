@@ -1,5 +1,6 @@
 package com.kingzcheung.xime.rime
 
+import com.kingzcheung.xime.BuildConfig
 import com.kingzcheung.xime.util.FileLogger
 import android.content.Context
 import android.util.Log
@@ -39,6 +40,9 @@ object RimeConfigHelper {
     private const val BUILTIN_PLACEHOLDER_VERSION = "0.0.0"
     /** 用户配置 BOM 扫描上限：词典等大文件不参与（体积大且不应被编辑器改写）。 */
     private const val BOM_SCAN_MAX_BYTES = 4L * 1024 * 1024
+
+    /** 内置词库同步标记：记录上次把 assets 词库同步进用户目录时的 app versionCode。 */
+    private const val BUILTIN_DICT_VERSION_FILE = ".builtin-dict-version"
 
     /** 部署互斥：Application 预初始化与输入法服务初始化可能并发触发部署，串行化避免重复/并发全量编译。 */
     private val deploymentLock = Any()
@@ -360,6 +364,8 @@ object RimeConfigHelper {
         if (SchemeFiles.installedSchemaIds(targetDir).isNotEmpty()) {
             // 已有方案集：只补用户模板、存量迁移与新内置方案，不覆盖已有方案文件
             ensureCmgSchema(context, targetDir)
+            // 升级安装：同步新版 assets 里变动的内置词库（旧版遗留的 rime 目录不会被整包重播）
+            ensureBuiltinDictAssets(context, targetDir)
             seedAndMigrateDefaultCustom(context, targetDir)
             return false
         }
@@ -372,12 +378,97 @@ object RimeConfigHelper {
         }
         if (!copied) return false
         ensureCmgSchema(context, targetDir)
+        // 全新播种后打上词库同步版本标记，避免下次启动再做一遍内容比对
+        ensureBuiltinDictAssets(context, targetDir)
 
         seedBuiltinPackageVersion(context)
         ensureDefaultYaml(context, targetDir)
         seedAndMigrateDefaultCustom(context, targetDir)
         FileLogger.i(TAG, "Seeded builtin schemas (rime was empty)")
         return true
+    }
+
+    /**
+     * 升级安装后同步 assets 中有变动的内置词库（`*.dict.yaml`）到用户目录。
+     *
+     * 背景：`copyAssetsToRimeDir` 只在 rime 目录为空时整包播种；老用户升级安装时
+     * 旧 rime 目录非空，新版本自带的新词库（如 v1.0.2 的雾凇/腾讯词库）不会落到
+     * 用户目录，部署仍编译旧词表（症状：新词库的长词、专有名词候选出不来）。
+     *
+     * 按 `BuildConfig.VERSION_CODE` 打标，每个 app 版本首次初始化只比对一次：
+     * 逐文件内容比对，不同则覆盖并置 `pendingSchemaUpdate` 触发全量部署重编译。
+     * 只处理内置方案集的 `*.dict.yaml`；用户词库（userdb）、`*.custom.yaml`
+     * 和用户自定义方案文件不受影响。
+     *
+     * @return 实际覆盖的文件数
+     */
+    internal fun ensureBuiltinDictAssets(context: Context, rimeDir: File): Int {
+        val marker = File(rimeDir, BUILTIN_DICT_VERSION_FILE)
+        val currentVersion = BuildConfig.VERSION_CODE
+        if (runCatching { marker.readText().trim().toInt() }.getOrNull() == currentVersion) return 0
+
+        val entries = try {
+            context.assets.list(ASSETS_RIME_DIR)
+        } catch (e: IOException) {
+            FileLogger.e(TAG, "Failed to list asset dict files", e)
+            null
+        } ?: return 0
+
+        var copied = 0
+        for (name in entries) {
+            if (!name.endsWith(".dict.yaml")) continue
+            val assetPath = "$ASSETS_RIME_DIR/$name"
+            val target = File(rimeDir, name)
+            if (target.isFile && contentEqualsAsset(context, assetPath, target)) continue
+            if (overwriteAsset(context, assetPath, target)) {
+                copied++
+                FileLogger.w(TAG, "Synced upgraded builtin dictionary: $name")
+            }
+        }
+        if (copied > 0) pendingSchemaUpdate = true
+        runCatching {
+            rimeDir.mkdirs()
+            marker.writeText(currentVersion.toString(), Charsets.UTF_8)
+        }
+        return copied
+    }
+
+    /** 流式比较 assets 文件与目标文件内容（避免把几十 MB 词典读进内存字符串）。 */
+    private fun contentEqualsAsset(context: Context, assetPath: String, target: File): Boolean {
+        return try {
+            context.assets.open(assetPath).use { input ->
+                target.inputStream().use { existing ->
+                    val a = ByteArray(64 * 1024)
+                    val b = ByteArray(64 * 1024)
+                    while (true) {
+                        val ra = input.read(a)
+                        val rb = existing.read(b)
+                        if (ra != rb) return false
+                        if (ra <= 0) return true
+                        for (i in 0 until ra) {
+                            if (a[i] != b[i]) return false
+                        }
+                    }
+                    @Suppress("UNREACHABLE_CODE") true
+                }
+            }
+        } catch (e: IOException) {
+            false
+        }
+    }
+
+    /** 覆盖写入 assets 文件（不做 custom 保护，仅供内置词库升级同步使用）。 */
+    private fun overwriteAsset(context: Context, assetPath: String, target: File): Boolean {
+        return try {
+            target.parentFile?.mkdirs()
+            context.assets.open(assetPath).use { input ->
+                FileOutputStream(target).use { output -> input.copyTo(output) }
+            }
+            true
+        } catch (e: IOException) {
+            FileLogger.e(TAG, "Failed to overwrite asset: $assetPath", e)
+            false
+        }
     }
 
     /**
