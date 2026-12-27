@@ -105,6 +105,10 @@ def main():
     parser.add_argument("--legacy", required=True, help="旧主词库（AOSP），用于生僻字兜底")
     parser.add_argument("--main-out", required=True, help="输出主词库路径")
     parser.add_argument("--ext-out", required=True, help="输出扩展词库路径")
+    parser.add_argument("--tencent-out", default=None,
+                        help="输出腾讯词向量词库路径（text+weight 两列格式，缺省不收录）")
+    parser.add_argument("--tencent-src", default=None,
+                        help="腾讯词向量源文件（默认取 <src>/tencent.dict.yaml）")
     args = parser.parse_args()
 
     stats = {}
@@ -164,7 +168,14 @@ def main():
         found += [(k[1], v[2]) for k, v in ext_entries.items() if k[0] == w]
         spot_report[w] = found[:2]
 
-    write_main(args.main_out, main_entries)
+    # 腾讯词向量库：text+weight 两列格式（无拼音列，librime 按字表自动注音），
+    # 与 base/ext 无重复（上游已保证），原样收录，不参与音节校验与去重。
+    tencent_count = 0
+    tencent_path = args.tencent_src or f"{args.src}/tencent.dict.yaml"
+    if args.tencent_out:
+        tencent_count = copy_tencent(tencent_path, args.tencent_out)
+
+    write_main(args.main_out, main_entries, tencent=bool(args.tencent_out and tencent_count))
     write_ext(args.ext_out, ext_entries)
 
     print("== 统计 ==")
@@ -172,6 +183,8 @@ def main():
         print(f"  {k}: {stats[k]}")
     print(f"  主词库条目: {len(main_entries)}")
     print(f"  扩展词库条目: {len(ext_entries)}")
+    if args.tencent_out:
+        print(f"  腾讯词库条目: {tencent_count}")
     print("== 常用词抽检（词在库中的编码与权重）==")
     for w, hits in spot_report.items():
         print(f"  {w}: {hits if hits else '!!! 未找到'}")
@@ -181,7 +194,52 @@ def main():
             print(f"  {s}")
 
 
-def write_main(path, entries):
+def copy_tencent(src, out):
+    """腾讯词向量库直通收录：text+weight 两列，跳过表头与畸形行，按行去重。"""
+    kept = OrderedDict()
+    in_body = False
+    with open(src, encoding="utf-8") as f:
+        for raw in f:
+            line = raw.rstrip("\n")
+            if not in_body:
+                if line.strip() == "...":
+                    in_body = True
+                continue
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            parts = s.split("\t")
+            if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+                continue
+            word, weight = parts[0].strip(), parts[1].strip()
+            if not re.fullmatch(r"\d+", weight):
+                continue
+            if word in kept:
+                continue
+            kept[word] = f"{word}\t{weight}"
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write("# Rime dictionary\n")
+        f.write("# encoding: utf-8\n")
+        f.write("#\n")
+        f.write("# pinyin_simp 腾讯词向量词库（自动生成，请勿手工编辑）\n")
+        f.write("# 来源：rime-ice tencent.dict.yaml（三字以上长尾词，text+weight 两列，\n")
+        f.write("#       无拼音列，librime 按主库字表自动注音）\n")
+        f.write("# 生成：scripts/build_pinyin_simp_dict.py\n")
+        f.write("\n")
+        f.write("---\n")
+        f.write("name: pinyin_simp_tencent\n")
+        f.write('version: "2026-12-28"\n')
+        f.write("sort: by_weight\n")
+        f.write("columns:\n")
+        f.write("  - text\n")
+        f.write("  - weight\n")
+        f.write("...\n")
+        for line in kept.values():
+            f.write(line + "\n")
+    return len(kept)
+
+
+def write_main(path, entries, tencent=False):
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write("# Rime dictionary\n")
         f.write("# encoding: utf-8\n")
@@ -197,6 +255,8 @@ def write_main(path, entries):
         f.write("sort: by_weight\n")
         f.write("import_tables:\n")
         f.write("  - pinyin_simp_ext\n")
+        if tencent:
+            f.write("  - pinyin_simp_tencent\n")
         f.write("...\n")
         for word, code, weight in entries.values():
             if weight is None:

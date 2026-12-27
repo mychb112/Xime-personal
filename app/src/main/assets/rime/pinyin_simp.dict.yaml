@@ -12,6 +12,7 @@ version: "2026-12-28"
 sort: by_weight
 import_tables:
   - pinyin_simp_ext
+  - pinyin_simp_tencent
 ...
 这	zhei	17648808
 𤭢	cei	1000
